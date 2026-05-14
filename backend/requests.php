@@ -5,19 +5,10 @@ ini_set('display_errors', 0);
 ini_set('log_errors', 1);
 ini_set('error_log', __DIR__ . '/../logs/php_errors.log');
 
-header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: GET, POST, DELETE');
-header('Access-Control-Allow-Headers: Content-Type');
-header('Access-Control-Allow-Credentials: true');
-
+require_once 'headers.php';
 require_once 'config.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
-
-if ($method === 'OPTIONS') {
-    exit(0);
-}
 
 if ($method === 'GET') {
     $year = isset($_GET['year']) ? intval($_GET['year']) : null;
@@ -162,7 +153,9 @@ if ($method === 'POST') {
     $conn = getDBConnection();
     
     try {
-        $checkStmt = $conn->prepare("SELECT id FROM swap_requests WHERE student_id = ? AND status != 'completed'");
+        $conn->begin_transaction();
+
+        $checkStmt = $conn->prepare("SELECT id FROM swap_requests WHERE student_id = ? AND status != 'completed' FOR UPDATE");
         $checkStmt->bind_param("i", $student_id);
         $checkStmt->execute();
         $checkResult = $checkStmt->get_result();
@@ -170,6 +163,7 @@ if ($method === 'POST') {
         if ($checkResult->num_rows > 0) {
             echo json_encode(['success' => false, 'message' => 'لديك طلب تبديل نشط']);
             $checkStmt->close();
+            $conn->rollback();
             $conn->close();
             exit;
         }
@@ -191,6 +185,8 @@ if ($method === 'POST') {
             
             $matchResult = findMatches($conn, $student_id, $request_id, $current_section, $desired_section, $studentYear);
             
+            $conn->commit();
+
             $response = ['success' => true, 'message' => 'تم تقديم طلب التبديل بنجاح'];
             
             if ($matchResult['type'] === 'binary') {
@@ -203,6 +199,7 @@ if ($method === 'POST') {
             
             echo json_encode($response);
         } else {
+            $conn->rollback();
             logError('Failed to insert swap request', ['student_id' => $student_id, 'error' => $stmt->error]);
             echo json_encode(['success' => false, 'message' => 'حدث خطأ في تقديم الطلب']);
         }
@@ -211,6 +208,7 @@ if ($method === 'POST') {
         $conn->close();
         exit;
     } catch (Exception $e) {
+        if (isset($conn)) $conn->rollback();
         logError('Request submission exception', ['error' => $e->getMessage(), 'data' => $data]);
         echo json_encode(['success' => false, 'message' => 'حدث خطأ']);
         if (isset($conn)) $conn->close();
@@ -322,7 +320,7 @@ function findMatches($conn, $student_id, $request_id, $current_section, $desired
                                  AND sr.current_section = ?
                                  AND sr.desired_section = ?
                                  ORDER BY sr.request_date ASC 
-                                 LIMIT 1");
+                                 LIMIT 1 FOR UPDATE");
     $binaryStmt->bind_param("iiss", $student_id, $year, $desired_section, $current_section);
     $binaryStmt->execute();
     $binaryResult = $binaryStmt->get_result();
@@ -347,13 +345,12 @@ function findMatches($conn, $student_id, $request_id, $current_section, $desired
     
     $firstStmt = $conn->prepare("SELECT sr.id, sr.student_id, sr.current_section, sr.desired_section
                                 FROM swap_requests sr 
-                                JOIN students s ON sr.student_id = s.id 
-                                WHERE sr.status = 'pending' 
-                                AND sr.student_id != ?
-                                AND s.year = ?
-                                AND sr.current_section = ?
-                                ORDER BY sr.request_date ASC 
-                                LIMIT 1");
+                                JOIN students s ON sr.student_id = s.id                                 WHERE sr.status = 'pending' 
+                                 AND sr.student_id != ?
+                                 AND s.year = ?
+                                 AND sr.current_section = ?
+                                 ORDER BY sr.request_date ASC 
+                                 LIMIT 1 FOR UPDATE");
     $firstStmt->bind_param("iis", $student_id, $year, $desired_section);
     $firstStmt->execute();
     $firstResult = $firstStmt->get_result();
@@ -371,7 +368,7 @@ function findMatches($conn, $student_id, $request_id, $current_section, $desired
                                     AND sr.current_section = ?
                                     AND sr.desired_section = ?
                                     ORDER BY sr.request_date ASC 
-                                    LIMIT 1");
+                                    LIMIT 1 FOR UPDATE");
         $thirdStmt->bind_param("iiiss", $student_id, $first['student_id'], $year, $first['desired_section'], $current_section);
         $thirdStmt->execute();
         $thirdResult = $thirdStmt->get_result();

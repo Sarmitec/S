@@ -5,19 +5,10 @@ ini_set('display_errors', 0);
 ini_set('log_errors', 1);
 ini_set('error_log', __DIR__ . '/../logs/php_errors.log');
 
-header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: POST');
-header('Access-Control-Allow-Headers: Content-Type');
-header('Access-Control-Allow-Credentials: true');
-
+require_once 'headers.php';
 require_once 'config.php';
 
 $method = $_SERVER['REQUEST_METHOD'];
-
-if ($method === 'OPTIONS') {
-    exit(0);
-}
 
 if ($method === 'POST') {
     $current_student_id = requireAuth();
@@ -43,7 +34,12 @@ if ($method === 'POST') {
     $file = $_FILES['profile_image'];
     $allowedTypes = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
     
-    if (!in_array($file['type'], $allowedTypes)) {
+    // Better MIME type verification
+    $finfo = finfo_open(FILEINFO_MIME_TYPE);
+    $mimeType = finfo_file($finfo, $file['tmp_name']);
+    finfo_close($finfo);
+
+    if (!in_array($mimeType, $allowedTypes)) {
         echo json_encode(['success' => false, 'message' => 'نوع الملف غير مسموح']);
         exit;
     }
@@ -53,33 +49,65 @@ if ($method === 'POST') {
         exit;
     }
     
-    $imageData = file_get_contents($file['tmp_name']);
-    $mimeType = $file['type'];
-    $base64Image = 'data:' . $mimeType . ';base64,' . base64_encode($imageData);
+    // Generate safe filename
+    $extension = pathinfo($file['name'], PATHINFO_EXTENSION);
+    if (empty($extension)) {
+        $extension = explode('/', $mimeType)[1];
+    }
+    $filename = 'profile_' . $student_id . '_' . time() . '.' . $extension;
+    $uploadDir = __DIR__ . '/../public/uploads/profiles/';
     
-    $conn = getDBConnection();
+    if (!is_dir($uploadDir)) {
+        mkdir($uploadDir, 0755, true);
+    }
     
-    try {
-        $stmt = $conn->prepare("UPDATE students SET profile_image = ? WHERE id = ?");
-        $stmt->bind_param("si", $base64Image, $student_id);
+    $targetPath = $uploadDir . $filename;
+    $dbPath = 'profiles/' . $filename; // Relative path inside the uploads directory
+    
+    if (move_uploaded_file($file['tmp_name'], $targetPath)) {
+        $conn = getDBConnection();
         
-        if ($stmt->execute()) {
-            logActivity($student_id, 'image_upload', ['size' => $file['size'], 'type' => $mimeType]);
-            echo json_encode([
-                'success' => true, 
-                'message' => 'تم رفع الصورة بنجاح'
-            ]);
-        } else {
-            logError('Image upload failed', ['student_id' => $student_id, 'error' => $stmt->error]);
-            echo json_encode(['success' => false, 'message' => 'حدث خطأ في تحديث الصورة']);
+        try {
+            // Optional: delete old profile image from disk if it exists
+            $oldStmt = $conn->prepare("SELECT profile_image FROM students WHERE id = ?");
+            $oldStmt->bind_param("i", $student_id);
+            $oldStmt->execute();
+            $oldRes = $oldStmt->get_result();
+            if ($oldRes->num_rows > 0) {
+                $oldPath = $oldRes->fetch_assoc()['profile_image'];
+                if ($oldPath && strpos($oldPath, 'data:') === false) { // Only if it's a real path
+                    $fullOldPath = __DIR__ . '/../' . $oldPath;
+                    if (file_exists($fullOldPath)) {
+                        @unlink($fullOldPath);
+                    }
+                }
+            }
+            $oldStmt->close();
+
+            $stmt = $conn->prepare("UPDATE students SET profile_image = ? WHERE id = ?");
+            $stmt->bind_param("si", $dbPath, $student_id);
+            
+            if ($stmt->execute()) {
+                logActivity($student_id, 'image_upload', ['size' => $file['size'], 'type' => $mimeType, 'path' => $dbPath]);
+                echo json_encode([
+                    'success' => true, 
+                    'message' => 'تم رفع الصورة بنجاح',
+                    'path' => $dbPath
+                ]);
+            } else {
+                logError('Image upload DB update failed', ['student_id' => $student_id, 'error' => $stmt->error]);
+                echo json_encode(['success' => false, 'message' => 'حدث خطأ في تحديث البيانات']);
+            }
+            $stmt->close();
+        } catch (Exception $e) {
+            logError('Image upload exception', ['student_id' => $student_id, 'exception' => $e->getMessage()]);
+            echo json_encode(['success' => false, 'message' => 'حدث خطأ في رفع الصورة']);
+        } finally {
+            $conn->close();
         }
-        
-        $stmt->close();
-    } catch (Exception $e) {
-        logError('Image upload exception', ['student_id' => $student_id, 'exception' => $e->getMessage()]);
-        echo json_encode(['success' => false, 'message' => 'حدث خطأ في رفع الصورة']);
-    } finally {
-        $conn->close();
+    } else {
+        logError('Failed to move uploaded file', ['student_id' => $student_id, 'target' => $targetPath]);
+        echo json_encode(['success' => false, 'message' => 'فشل في حفظ الصورة على الخادم']);
     }
     
     exit;

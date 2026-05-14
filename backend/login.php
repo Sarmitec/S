@@ -5,16 +5,7 @@ ini_set('display_errors', 0);
 ini_set('log_errors', 1);
 ini_set('error_log', __DIR__ . '/../logs/php_errors.log');
 
-header('Content-Type: application/json');
-header('Access-Control-Allow-Origin: *');
-header('Access-Control-Allow-Methods: POST');
-header('Access-Control-Allow-Headers: Content-Type');
-header('Access-Control-Allow-Credentials: true');
-
-if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
-    exit(0);
-}
-
+require_once 'headers.php';
 require_once 'config.php';
 
 initSession();
@@ -34,52 +25,6 @@ $password = $data['password'] ?? '';
 $ip = $_SERVER['REMOTE_ADDR'] ?? 'unknown';
 $rateKey = 'login_' . $university_id . '_' . $ip;
 $rateFile = __DIR__ . '/rate_login_' . md5($rateKey) . '.lock';
-
-// Owner credentials check first
-$OWNER_ID = '1812007';
-$OWNER_PASSWORD = 'Abdullahalsarmini2007';
-
-if ($university_id === $OWNER_ID && $password === $OWNER_PASSWORD) {
-    if (file_exists($rateFile)) {
-        unlink($rateFile);
-    }
-    
-    if (session_status() === PHP_SESSION_ACTIVE) {
-        session_regenerate_id(true);
-    } else {
-        initSession();
-    }
-    
-    $owner_data = [
-        'id' => 0,
-        'name' => 'TheOwnerAbdullahAlsarmini',
-        'university_id' => $OWNER_ID,
-        'year' => null,
-        'email' => null,
-        'phone' => null,
-        'facebook' => null,
-        'profile_image' => null,
-        'role' => 'owner',
-        'is_verified' => true
-    ];
-    
-    $_SESSION['student_id'] = 0;
-    $_SESSION['student_name'] = $owner_data['name'];
-    $_SESSION['university_id'] = $owner_data['university_id'];
-    $_SESSION['year'] = null;
-    $_SESSION['token'] = bin2hex(random_bytes(32));
-    $_SESSION['login_time'] = time();
-    
-    logActivity(0, 'owner_login', ['ip' => $ip]);
-    
-    echo json_encode([
-        'success' => true,
-        'message' => 'تم تسجيل الدخول بنجاح',
-        'student' => $owner_data,
-        'token' => $_SESSION['token']
-    ]);
-    exit;
-}
 
 if (empty($university_id) || empty($password)) {
     echo json_encode(['success' => false, 'message' => 'الرقم الجامعي وكلمة المرور مطلوبة']);
@@ -145,6 +90,7 @@ try {
         'student' => $student,
         'token' => $token
     ]);
+
 
     $stmt->close();
     $conn->close();
